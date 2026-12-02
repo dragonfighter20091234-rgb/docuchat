@@ -1,0 +1,21 @@
+services:
+  api:
+    build: ./api
+    environment:
+      DOCUCHAT_DB_PATH: /data/docuchat.sqlite3
+      WEB_ORIGIN: http://localhost:3000
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
+    volumes:
+      - ./api/data:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+  web:
+    build: ./web
+    environment:
+      DOCUCHAT_API_URL: http://api:8000
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:3000:3000"
