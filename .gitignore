@@ -11,3 +11,4 @@ api/data/
 *.sqlite3
 *.db
 *.py[cod]
+.netlify/
