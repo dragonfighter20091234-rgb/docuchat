@@ -46,6 +46,10 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000). Set `OPENAI_API_KEY` in the API process to enable embeddings and synthesized answers. Never commit credentials.
 
+## Public browser demo
+
+The hosted frontend includes a synthetic three-page field guide so visitors can ask passage-grounded questions without connecting to the Python service. In hosted mode, `.txt` and `.md` uploads, extracted passages, and chat history stay in that browser's local storage. This preview does not process PDFs or call an AI model; the complete PDF workflow requires the local FastAPI + SQLite setup above. Do not enter sensitive material into a public demo.
+
 To try a sample document, upload [`api/docs/greenhouse-notes.pdf`](api/docs/greenhouse-notes.pdf) and ask how blue-spectrum light affects basil growth.
 
 ## Container setup
