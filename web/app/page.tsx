@@ -1,21 +1,53 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { BookOpen, FilePlus2, FileText, MessageSquareText, Send, Trash2 } from "lucide-react";
 
 type Document = { id: string; title: string; filename: string; pages: number; created_at: string };
 type Source = { page: number; excerpt: string };
 type Message = { role: "user" | "assistant"; body: string; sources?: Source[] };
+type BrowserDocument = Document & { passages: Source[]; messages: Message[] };
+const browserStoreKey = "docuchat:browser-demo:documents";
+const sampleDocument: BrowserDocument = {
+  id: "demo-product-discovery",
+  title: "A Field Guide to Product Discovery",
+  filename: "product-discovery.txt",
+  pages: 3,
+  created_at: "2026-12-01T00:00:00.000Z",
+  passages: [
+    { page: 1, excerpt: "Product discovery reduces the risk of building the wrong thing. Teams learn about customer needs, test assumptions, and compare possible solutions before committing to a large implementation." },
+    { page: 2, excerpt: "A useful interview asks about recent behavior instead of hypothetical intent. Ask what someone did the last time the problem happened, what they tried, and what made the task difficult." },
+    { page: 3, excerpt: "A prototype is an experiment, not a promise. Choose the smallest test that can challenge an important assumption, define what evidence would change the plan, and record what the team learned." },
+  ],
+  messages: [],
+};
 
 export default function Home() {
   const [documents, setDocuments] = useState<Document[]>([]);
+  const [browserDocuments, setBrowserDocuments] = useState<BrowserDocument[]>([]);
+  const [demoMode, setDemoMode] = useState(false);
   const [selected, setSelected] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function refresh() {
+  useEffect(() => {
+    setDemoMode(!["localhost", "127.0.0.1"].includes(window.location.hostname));
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (demoMode) {
+      try {
+        const saved = localStorage.getItem(browserStoreKey);
+        const items = saved ? JSON.parse(saved) as BrowserDocument[] : [sampleDocument];
+        if (!saved) localStorage.setItem(browserStoreKey, JSON.stringify(items));
+        setBrowserDocuments(items);
+        setDocuments(items);
+        setSelected((current) => current && items.some((doc) => doc.id === current) ? current : items[0]?.id ?? "");
+      } catch { setError("The browser demo library could not be loaded."); }
+      return;
+    }
     try {
       const response = await fetch("/api/documents");
       if (!response.ok) throw new Error("Could not load your library.");
@@ -26,16 +58,20 @@ export default function Home() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The document service is unavailable.");
     }
-  }
+  }, [demoMode]);
 
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
     if (!selected) { setMessages([]); return; }
+    if (demoMode) {
+      setMessages(browserDocuments.find((doc) => doc.id === selected)?.messages ?? []);
+      return;
+    }
     let active = true;
     fetch(`/api/documents/${selected}/history`).then((response) => response.ok ? response.json() : { messages: [] })
       .then((data) => { if (active) setMessages((data.messages ?? []).map((message: Message) => message)); });
     return () => { active = false; };
-  }, [selected]);
+  }, [selected, demoMode, browserDocuments]);
 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -43,6 +79,29 @@ export default function Home() {
     const file = input.files?.[0];
     if (!file) return;
     setBusy(true); setError("");
+    if (demoMode) {
+      const extension = file.name.split(".").pop()?.toLowerCase();
+      if (!["txt", "md"].includes(extension ?? "")) {
+        setError("This browser demo accepts .txt and .md files. PDF extraction is available in the local full-stack app.");
+        setBusy(false);
+        return;
+      }
+      try {
+        const content = await file.text();
+        const chunks = content.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
+        if (!chunks.length) throw new Error("That file does not contain readable text.");
+        const doc: BrowserDocument = {
+          id: `demo-${crypto.randomUUID()}`, title: file.name.replace(/\.[^.]+$/, ""), filename: file.name,
+          pages: chunks.length, created_at: new Date().toISOString(),
+          passages: chunks.map((excerpt, index) => ({ page: index + 1, excerpt: excerpt.slice(0, 1600) })), messages: [],
+        };
+        const items = [doc, ...browserDocuments];
+        localStorage.setItem(browserStoreKey, JSON.stringify(items));
+        setBrowserDocuments(items); setDocuments(items); setSelected(doc.id); input.value = "";
+      } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not read this file."); }
+      finally { setBusy(false); }
+      return;
+    }
     const body = new FormData(); body.set("file", file);
     try {
       const response = await fetch("/api/documents", { method: "POST", body });
@@ -60,6 +119,22 @@ export default function Home() {
     const prompt = question.trim(); setQuestion(""); setBusy(true); setError("");
     setMessages((current) => [...current, { role: "user", body: prompt }]);
     try {
+      if (demoMode) {
+        const doc = browserDocuments.find((item) => item.id === selected);
+        if (!doc) throw new Error("Choose a document first.");
+        const terms = prompt.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+        const ranked = doc.passages.map((passage) => ({ passage, score: terms.filter((term) => term.length > 2 && passage.excerpt.toLowerCase().includes(term)).length }))
+          .filter((item) => item.score > 0).sort((left, right) => right.score - left.score).slice(0, 2);
+        const answer = ranked.length
+          ? `Here are the passages that best match your question in “${doc.title}”: ${ranked.map((item) => item.passage.excerpt).join(" ")}`
+          : "I could not find a matching passage in this document. Try asking with a term that appears in its text.";
+        const reply: Message = { role: "assistant", body: answer, sources: ranked.map((item) => item.passage) };
+        const nextMessages = [...(doc.messages ?? []), { role: "user" as const, body: prompt }, reply];
+        const items = browserDocuments.map((item) => item.id === doc.id ? { ...item, messages: nextMessages } : item);
+        localStorage.setItem(browserStoreKey, JSON.stringify(items)); setBrowserDocuments(items);
+        setMessages(nextMessages);
+        return;
+      }
       const response = await fetch(`/api/documents/${selected}/chat`, {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ question: prompt }),
@@ -74,6 +149,11 @@ export default function Home() {
 
   async function remove(id: string) {
     if (!window.confirm("Remove this PDF and its chat history?")) return;
+    if (demoMode) {
+      const items = browserDocuments.filter((doc) => doc.id !== id);
+      localStorage.setItem(browserStoreKey, JSON.stringify(items)); setBrowserDocuments(items); setDocuments(items);
+      setMessages([]); setSelected(items[0]?.id ?? ""); return;
+    }
     const response = await fetch(`/api/documents/${id}`, { method: "DELETE" });
     if (!response.ok) { setError("Could not remove this PDF."); return; }
     setMessages([]); await refresh();
@@ -88,9 +168,9 @@ export default function Home() {
       <div className="library-head"><div><span className="eyebrow">LIBRARY</span><h2>Your documents</h2></div>
         <span className="count">{String(documents.length).padStart(2, "0")}</span></div>
       <form className="upload" onSubmit={upload}>
-        <label htmlFor="pdf"><FilePlus2 size={18} /> Add a PDF</label>
-        <input id="pdf" name="pdf" type="file" accept="application/pdf,.pdf" required />
-        <button disabled={busy}>Add to library</button><small>PDF only · up to 15 MB</small>
+        <label htmlFor="pdf"><FilePlus2 size={18} /> {demoMode ? "Add a text file" : "Add a PDF"}</label>
+        <input id="pdf" name="pdf" type="file" accept={demoMode ? ".txt,.md,text/plain,text/markdown" : "application/pdf,.pdf"} required />
+        <button disabled={busy}>Add to library</button><small>{demoMode ? "TXT or Markdown · stays in this browser" : "PDF only · up to 15 MB"}</small>
       </form>
       <nav className="document-list" aria-label="Your documents">
         {documents.map((document) => <div key={document.id} className={`document-item ${selected === document.id ? "active" : ""}`}>
@@ -101,7 +181,7 @@ export default function Home() {
         </div>)}
         {!documents.length && <p className="library-empty">Your documents will appear here.</p>}
       </nav>
-      <div className="privacy"><span className="privacy-dot" /><span><strong>Stored locally</strong><small>Text and chats stay on this server.</small></span></div>
+      <div className="privacy"><span className="privacy-dot" /><span><strong>{demoMode ? "Browser demo" : "Stored locally"}</strong><small>{demoMode ? "Text and chats stay in this browser." : "Text and chats stay on this server."}</small></span></div>
     </aside>
 
     <section className="workspace">
@@ -135,3 +215,4 @@ export default function Home() {
     </section>
   </main>;
 }
+
